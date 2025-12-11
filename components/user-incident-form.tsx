@@ -70,9 +70,8 @@ export function UserIncidentForm({ selectedType, onSubmit, onBack }: UserInciden
       ...formData,
       category: selectedType,
       clientType: (profile as any)?.client_type || "residential",
-      priority: "medium", // La prioridad será calculada automáticamente por el backend según ITIL
-      impact: "medium",   // Impacto por defecto
-      urgency: "medium",  // Urgencia por defecto
+      // No enviamos priority, impact ni urgency - se calculan automáticamente en el backend
+      // según la categoría seleccionada usando la matriz ITIL
     })
   }
 

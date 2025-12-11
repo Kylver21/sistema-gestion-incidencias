@@ -8,18 +8,23 @@ import { IncidentDetail } from "@/components/incident-detail"
 import { ITHeader } from "@/components/it-header"
 import { ITSidebar } from "@/components/it-sidebar"
 import { UserManagement } from "@/components/user-management"
+import { Reports } from "@/components/reports"
+import { KnowledgeBase } from "@/components/knowledge-base"
+import { SettingsPanel } from "@/components/settings-panel"
 import { useAuth } from "@/contexts/auth-context"
 import { incidentService } from "@/lib/supabase"
 import type { Incident } from "@/types/incident"
 import { useRouter } from "next/navigation"
 
 export default function ITPortalPage() {
-  const { user, profile, loading } = useAuth()
+  const { user, profile, loading, refreshProfile } = useAuth()
   const router = useRouter()
-  const [currentView, setCurrentView] = useState<"dashboard" | "new" | "list" | "detail" | "users">("dashboard")
+  const [currentView, setCurrentView] = useState<"dashboard" | "new" | "list" | "detail" | "users" | "reports" | "knowledge" | "settings">("dashboard")
   const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null)
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [loadingIncidents, setLoadingIncidents] = useState(true)
+  const [profileRetryCount, setProfileRetryCount] = useState(0)
+  const [incidentsLoaded, setIncidentsLoaded] = useState(false)
 
   // Verificar autenticación y rol
   useEffect(() => {
@@ -30,15 +35,26 @@ export default function ITPortalPage() {
       return
     }
     
+    // Si hay usuario pero no hay perfil, intentar recargar (máximo 3 veces)
+    if (user && !profile && profileRetryCount < 3) {
+      const timer = setTimeout(() => {
+        console.log('[TI Page] Retrying profile load...')
+        refreshProfile()
+        setProfileRetryCount(prev => prev + 1)
+      }, 2000)
+      return () => clearTimeout(timer)
+    }
+    
+    // Si el perfil cargó pero no es admin, redirigir
     if (profile && profile.role !== 'admin') {
       router.push('/user')
       return
     }
-  }, [user, profile, loading, router])
+  }, [user, profile, loading, router, profileRetryCount, refreshProfile])
 
   // Cargar incidencias desde Supabase
   useEffect(() => {
-    if (user && profile?.role === 'admin') {
+    if (user && profile?.role === 'admin' && !incidentsLoaded) {
       loadIncidents()
       
       // Suscribirse a cambios en tiempo real
@@ -55,16 +71,27 @@ export default function ITPortalPage() {
       return () => {
         subscription.unsubscribe()
       }
+    } else if (!user || profile?.role !== 'admin') {
+      // Si no hay perfil de admin, no mostrar cargando
+      setLoadingIncidents(false)
     }
-  }, [user, profile])
+  }, [user, profile, incidentsLoaded])
 
   const loadIncidents = async () => {
     try {
       setLoadingIncidents(true)
+      console.log('[TI Page] Loading incidents...')
+      
       const data = await incidentService.getAll()
+      
+      console.log(`[TI Page] Loaded ${data.length} incidents`)
       setIncidents(data)
+      setIncidentsLoaded(true)
     } catch (error) {
-      console.error("Error loading incidents:", error)
+      console.error("[TI Page] Error loading incidents:", error)
+      // Aún así permitir que la página se muestre
+      setIncidents([])
+      setIncidentsLoaded(true) // Marcar como cargado para no reintentar
     } finally {
       setLoadingIncidents(false)
     }
@@ -113,7 +140,8 @@ export default function ITPortalPage() {
     setSelectedIncident(null)
   }
 
-  if (loading || !user || !profile) {
+  // Solo mostrar loading mientras está cargando auth
+  if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900">
         <div className="text-center">
@@ -127,12 +155,45 @@ export default function ITPortalPage() {
     )
   }
 
-  if (profile.role !== 'admin') {
+  // Si no hay usuario, el useEffect ya redirige a login
+  if (!user) {
+    return null
+  }
+
+  // Si hay usuario pero no hay perfil aún, mostrar cargando (con reintentos)
+  if (!profile && profileRetryCount < 3) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900">
         <div className="text-center">
-          <h2 className="text-2xl font-bold mb-4">Acceso Denegado</h2>
-          <p className="text-muted-foreground">No tienes permisos para acceder al panel de TI</p>
+          <div className="inline-block mb-4">
+            <span className="text-4xl font-bold text-white">Red</span>
+            <span className="text-4xl font-bold text-orange-500">Nova</span>
+          </div>
+          <div className="text-white text-xl mb-2">Cargando perfil...</div>
+          <div className="text-white/60 text-sm">Intento {profileRetryCount + 1} de 3</div>
+        </div>
+      </div>
+    )
+  }
+
+  // Si no hay perfil después de reintentos o no es admin
+  if (!profile || profile.role !== 'admin') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900">
+        <div className="text-center bg-white/10 backdrop-blur-sm p-8 rounded-lg">
+          <h2 className="text-2xl font-bold mb-4 text-white">Acceso Denegado</h2>
+          <p className="text-white/70 mb-4">
+            {!profile 
+              ? "No se pudo cargar tu perfil. Por favor, contacta al administrador."
+              : "No tienes permisos para acceder al panel de TI"
+            }
+          </p>
+          <button 
+            onClick={() => router.push('/login')}
+            className="px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600"
+          >
+            Volver al Login
+          </button>
         </div>
       </div>
     )
@@ -187,6 +248,18 @@ export default function ITPortalPage() {
                 <div className="p-6">
                   <UserManagement onClose={() => setCurrentView("dashboard")} />
                 </div>
+              )}
+
+              {currentView === "reports" && (
+                <Reports incidents={incidents} />
+              )}
+
+              {currentView === "knowledge" && (
+                <KnowledgeBase />
+              )}
+
+              {currentView === "settings" && (
+                <SettingsPanel />
               )}
             </>
           )}

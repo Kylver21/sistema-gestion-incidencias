@@ -1,14 +1,24 @@
 "use client"
 
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect } from "react"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { 
   Search, Book, Plus, Edit, Trash2, Eye, Tag, Clock, User,
-  ChevronRight, FileText, Lightbulb, AlertCircle, CheckCircle
+  ChevronRight, FileText, Lightbulb, AlertCircle, CheckCircle,
+  Loader2, Database, HardDrive
 } from "lucide-react"
+import { 
+  getKnowledgeArticles, 
+  createKnowledgeArticle, 
+  deleteKnowledgeArticle,
+  incrementArticleHelpful,
+  subscribeToKnowledgeArticles,
+  type KnowledgeArticle as DBKnowledgeArticle
+} from "@/lib/supabase/knowledge.service"
+import { useAuth } from "@/contexts/auth-context"
 
 // Tipos para la base de conocimiento
 type KnowledgeArticle = {
@@ -22,12 +32,13 @@ type KnowledgeArticle = {
   updatedAt: string
   views: number
   helpful: number
+  isLocal?: boolean // Para identificar artículos locales vs BD
 }
 
-// Datos de ejemplo (en produccion vendrian de Supabase)
+// Datos de ejemplo locales (estos se mantienen siempre)
 const SAMPLE_ARTICLES: KnowledgeArticle[] = [
   {
-    id: "1",
+    id: "local-1",
     title: "Solucion: Internet lento en horario pico",
     content: `## Problema
 El cliente reporta lentitud en la conexion durante horarios de alta demanda (19:00 - 23:00).
@@ -49,10 +60,11 @@ El cliente reporta lentitud en la conexion durante horarios de alta demanda (19:
     createdAt: "2025-11-15T10:00:00Z",
     updatedAt: "2025-12-01T14:30:00Z",
     views: 45,
-    helpful: 12
+    helpful: 12,
+    isLocal: true
   },
   {
-    id: "2",
+    id: "local-2",
     title: "Procedimiento: Reinicio remoto de ONT",
     content: `## Requisitos
 - Acceso al sistema de gestion NOC
@@ -75,10 +87,11 @@ El cliente reporta lentitud en la conexion durante horarios de alta demanda (19:
     createdAt: "2025-10-20T09:00:00Z",
     updatedAt: "2025-10-20T09:00:00Z",
     views: 128,
-    helpful: 34
+    helpful: 34,
+    isLocal: true
   },
   {
-    id: "3",
+    id: "local-3",
     title: "Guia: Configuracion de decodificador HD",
     content: `## Equipos compatibles
 - Decodificador ZTE ZXV10
@@ -100,10 +113,11 @@ El cliente reporta lentitud en la conexion durante horarios de alta demanda (19:
     createdAt: "2025-09-10T11:00:00Z",
     updatedAt: "2025-11-28T16:00:00Z",
     views: 89,
-    helpful: 21
+    helpful: 21,
+    isLocal: true
   },
   {
-    id: "4",
+    id: "local-4",
     title: "Escalamiento: Problemas de telefonia empresarial",
     content: `## Criterios de escalamiento
 - Cliente con SLA Premium
@@ -127,14 +141,19 @@ El cliente reporta lentitud en la conexion durante horarios de alta demanda (19:
     createdAt: "2025-08-05T08:00:00Z",
     updatedAt: "2025-12-05T10:00:00Z",
     views: 67,
-    helpful: 18
+    helpful: 18,
+    isLocal: true
   }
 ]
 
 const CATEGORIES = ["Todos", "Internet", "TV", "Telefonia", "Empresarial", "Procedimientos"]
 
 export function KnowledgeBase() {
+  const { user, profile } = useAuth()
   const [articles, setArticles] = useState<KnowledgeArticle[]>(SAMPLE_ARTICLES)
+  const [dbArticles, setDbArticles] = useState<KnowledgeArticle[]>([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
   const [searchTerm, setSearchTerm] = useState("")
   const [selectedCategory, setSelectedCategory] = useState("Todos")
   const [selectedArticle, setSelectedArticle] = useState<KnowledgeArticle | null>(null)
@@ -145,6 +164,56 @@ export function KnowledgeBase() {
     category: "Internet",
     tags: ""
   })
+
+  // Cargar artículos de Supabase
+  useEffect(() => {
+    loadArticlesFromDB()
+    
+    // Suscripción a cambios en tiempo real
+    const unsubscribe = subscribeToKnowledgeArticles((updatedArticles) => {
+      const mapped = mapDBArticles(updatedArticles)
+      setDbArticles(mapped)
+    })
+
+    return () => {
+      unsubscribe()
+    }
+  }, [])
+
+  // Combinar artículos locales + BD
+  useEffect(() => {
+    setArticles([...dbArticles, ...SAMPLE_ARTICLES])
+  }, [dbArticles])
+
+  const loadArticlesFromDB = async () => {
+    try {
+      setLoading(true)
+      const data = await getKnowledgeArticles()
+      const mapped = mapDBArticles(data)
+      setDbArticles(mapped)
+    } catch (error) {
+      console.error("Error loading articles:", error)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Mapear artículos de BD al formato local
+  const mapDBArticles = (data: DBKnowledgeArticle[]): KnowledgeArticle[] => {
+    return data.map(article => ({
+      id: article.id,
+      title: article.title,
+      content: article.content,
+      category: article.category,
+      tags: article.tags || [],
+      createdBy: article.created_by,
+      createdAt: article.created_at,
+      updatedAt: article.updated_at,
+      views: article.views,
+      helpful: article.helpful,
+      isLocal: false
+    }))
+  }
 
   const filteredArticles = useMemo(() => {
     return articles.filter(article => {
@@ -159,31 +228,85 @@ export function KnowledgeBase() {
     })
   }, [articles, searchTerm, selectedCategory])
 
-  const handleCreateArticle = () => {
+  const handleCreateArticle = async () => {
     if (!newArticle.title || !newArticle.content) return
     
-    const article: KnowledgeArticle = {
-      id: Date.now().toString(),
-      title: newArticle.title,
-      content: newArticle.content,
-      category: newArticle.category,
-      tags: newArticle.tags.split(",").map(t => t.trim()).filter(Boolean),
-      createdBy: "Admin TI",
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      views: 0,
-      helpful: 0
+    setSaving(true)
+    try {
+      // Guardar en Supabase
+      const createdArticle = await createKnowledgeArticle({
+        title: newArticle.title,
+        content: newArticle.content,
+        category: newArticle.category,
+        tags: newArticle.tags.split(",").map(t => t.trim()).filter(Boolean),
+        created_by: profile?.full_name || "Admin TI",
+        created_by_id: user?.id
+      })
+
+      if (createdArticle) {
+        // Agregar el artículo a la lista local
+        const mapped: KnowledgeArticle = {
+          id: createdArticle.id,
+          title: createdArticle.title,
+          content: createdArticle.content,
+          category: createdArticle.category,
+          tags: createdArticle.tags || [],
+          createdBy: createdArticle.created_by,
+          createdAt: createdArticle.created_at,
+          updatedAt: createdArticle.updated_at,
+          views: createdArticle.views,
+          helpful: createdArticle.helpful,
+          isLocal: false
+        }
+        setDbArticles(prev => [mapped, ...prev])
+      }
+
+      setNewArticle({ title: "", content: "", category: "Internet", tags: "" })
+      setIsCreating(false)
+    } catch (error) {
+      console.error("Error creating article:", error)
+      alert("Error al guardar el artículo. Verifica que la tabla exista en Supabase.")
+    } finally {
+      setSaving(false)
     }
-    
-    setArticles([article, ...articles])
-    setNewArticle({ title: "", content: "", category: "Internet", tags: "" })
-    setIsCreating(false)
   }
 
-  const handleDeleteArticle = (id: string) => {
+  const handleDeleteArticle = async (id: string) => {
+    const article = articles.find(a => a.id === id)
+    if (!article) return
+
+    if (article.isLocal) {
+      alert("Los artículos de ejemplo no pueden eliminarse.")
+      return
+    }
+
     if (confirm("¿Estas seguro de eliminar este articulo?")) {
-      setArticles(articles.filter(a => a.id !== id))
-      if (selectedArticle?.id === id) setSelectedArticle(null)
+      try {
+        const success = await deleteKnowledgeArticle(id)
+        if (success) {
+          setDbArticles(prev => prev.filter(a => a.id !== id))
+          if (selectedArticle?.id === id) setSelectedArticle(null)
+        }
+      } catch (error) {
+        console.error("Error deleting article:", error)
+      }
+    }
+  }
+
+  const handleMarkHelpful = async (id: string) => {
+    const article = articles.find(a => a.id === id)
+    if (!article || article.isLocal) return
+
+    try {
+      const newCount = await incrementArticleHelpful(id)
+      setDbArticles(prev => prev.map(a => 
+        a.id === id ? { ...a, helpful: newCount } : a
+      ))
+      if (selectedArticle?.id === id) {
+        setSelectedArticle({ ...selectedArticle, helpful: newCount })
+      }
+    } catch (error) {
+      console.error("Error marking helpful:", error)
     }
   }
 
@@ -214,14 +337,14 @@ export function KnowledgeBase() {
           </div>
         </Card>
         <Card className="p-4 flex items-center gap-3">
-          <Eye className="w-8 h-8 text-purple-500" />
+          <Database className="w-8 h-8 text-green-500" />
           <div>
-            <p className="text-2xl font-bold">{articles.reduce((acc, a) => acc + a.views, 0)}</p>
-            <p className="text-sm text-muted-foreground">Visualizaciones</p>
+            <p className="text-2xl font-bold">{dbArticles.length}</p>
+            <p className="text-sm text-muted-foreground">En Supabase</p>
           </div>
         </Card>
         <Card className="p-4 flex items-center gap-3">
-          <CheckCircle className="w-8 h-8 text-green-500" />
+          <CheckCircle className="w-8 h-8 text-purple-500" />
           <div>
             <p className="text-2xl font-bold">{articles.reduce((acc, a) => acc + a.helpful, 0)}</p>
             <p className="text-sm text-muted-foreground">Utiles</p>
@@ -264,7 +387,10 @@ export function KnowledgeBase() {
       {/* Modal de creacion */}
       {isCreating && (
         <Card className="p-6 border-2 border-blue-200 dark:border-blue-800">
-          <h3 className="text-lg font-semibold mb-4">Crear Nuevo Articulo</h3>
+          <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+            <Database className="w-5 h-5 text-green-500" />
+            Crear Nuevo Articulo (se guardará en Supabase)
+          </h3>
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-medium mb-1">Titulo</label>
@@ -304,8 +430,22 @@ export function KnowledgeBase() {
               />
             </div>
             <div className="flex gap-3">
-              <Button onClick={handleCreateArticle} className="bg-blue-600 hover:bg-blue-700">
-                Guardar Articulo
+              <Button 
+                onClick={handleCreateArticle} 
+                className="bg-blue-600 hover:bg-blue-700"
+                disabled={saving}
+              >
+                {saving ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    Guardando...
+                  </>
+                ) : (
+                  <>
+                    <Database className="w-4 h-4 mr-2" />
+                    Guardar en Supabase
+                  </>
+                )}
               </Button>
               <Button variant="outline" onClick={() => setIsCreating(false)}>
                 Cancelar
@@ -313,6 +453,14 @@ export function KnowledgeBase() {
             </div>
           </div>
         </Card>
+      )}
+
+      {/* Loading */}
+      {loading && (
+        <div className="flex items-center justify-center py-8">
+          <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+          <span className="ml-2">Cargando artículos...</span>
+        </div>
       )}
 
       {/* Lista de articulos y detalle */}
@@ -332,10 +480,21 @@ export function KnowledgeBase() {
             >
               <div className="flex items-start justify-between">
                 <div className="flex-1">
-                  <span className="text-xs px-2 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-full">
-                    {article.category}
-                  </span>
-                  <h4 className="font-medium mt-2 line-clamp-2">{article.title}</h4>
+                  <div className="flex items-center gap-2 mb-2">
+                    <span className="text-xs px-2 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-full">
+                      {article.category}
+                    </span>
+                    {article.isLocal ? (
+                      <span className="text-xs px-2 py-0.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-full flex items-center gap-1">
+                        <HardDrive className="w-3 h-3" /> Local
+                      </span>
+                    ) : (
+                      <span className="text-xs px-2 py-0.5 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 rounded-full flex items-center gap-1">
+                        <Database className="w-3 h-3" /> BD
+                      </span>
+                    )}
+                  </div>
+                  <h4 className="font-medium line-clamp-2">{article.title}</h4>
                   <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
                     <span className="flex items-center gap-1">
                       <Eye className="w-3 h-3" /> {article.views}
@@ -357,9 +516,20 @@ export function KnowledgeBase() {
             <Card className="p-6">
               <div className="flex items-start justify-between mb-4">
                 <div>
-                  <span className="text-sm px-3 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-full">
-                    {selectedArticle.category}
-                  </span>
+                  <div className="flex items-center gap-2 mb-2">
+                    <span className="text-sm px-3 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-full">
+                      {selectedArticle.category}
+                    </span>
+                    {selectedArticle.isLocal ? (
+                      <span className="text-xs px-2 py-1 bg-gray-100 dark:bg-gray-800 text-gray-600 rounded-full flex items-center gap-1">
+                        <HardDrive className="w-3 h-3" /> Artículo de ejemplo
+                      </span>
+                    ) : (
+                      <span className="text-xs px-2 py-1 bg-green-100 dark:bg-green-900/30 text-green-700 rounded-full flex items-center gap-1">
+                        <Database className="w-3 h-3" /> Guardado en BD
+                      </span>
+                    )}
+                  </div>
                   <h2 className="text-xl font-bold mt-2">{selectedArticle.title}</h2>
                   <div className="flex items-center gap-4 mt-2 text-sm text-muted-foreground">
                     <span className="flex items-center gap-1">
@@ -370,14 +540,16 @@ export function KnowledgeBase() {
                     </span>
                   </div>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleDeleteArticle(selectedArticle.id)}
-                  className="text-red-500 hover:text-red-700"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </Button>
+                {!selectedArticle.isLocal && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleDeleteArticle(selectedArticle.id)}
+                    className="text-red-500 hover:text-red-700"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </Button>
+                )}
               </div>
               
               <div className="flex gap-2 mb-4">
@@ -395,10 +567,16 @@ export function KnowledgeBase() {
               </div>
 
               <div className="flex gap-3 mt-6 pt-4 border-t">
-                <Button variant="outline" size="sm">
-                  <CheckCircle className="w-4 h-4 mr-1" /> Util ({selectedArticle.helpful})
-                </Button>
-                <Button variant="outline" size="sm">
+                {!selectedArticle.isLocal && (
+                  <Button 
+                    variant="outline" 
+                    size="sm"
+                    onClick={() => handleMarkHelpful(selectedArticle.id)}
+                  >
+                    <CheckCircle className="w-4 h-4 mr-1" /> Util ({selectedArticle.helpful})
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" disabled={selectedArticle.isLocal}>
                   <Edit className="w-4 h-4 mr-1" /> Editar
                 </Button>
               </div>

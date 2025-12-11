@@ -179,6 +179,29 @@ export function IncidentForm({ onSubmit, onBack, selectedType }: IncidentFormPro
         </div>
       </div>
 
+      {/* Info Card - Explicación del formulario */}
+      <Card className="p-4 mb-6 bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800">
+        <div className="flex gap-3">
+          <div className="p-2 bg-blue-100 dark:bg-blue-800 rounded-lg h-fit">
+            <FileText className="w-5 h-5 text-blue-600 dark:text-blue-300" />
+          </div>
+          <div>
+            <h3 className="font-semibold text-blue-800 dark:text-blue-200">¿Para qué sirve este formulario?</h3>
+            <p className="text-sm text-blue-700 dark:text-blue-300 mt-1">
+              Este formulario permite al <strong>equipo de TI</strong> registrar manualmente incidencias 
+              reportadas por clientes a través de llamadas telefónicas, correos o visitas presenciales. 
+              Es útil cuando:
+            </p>
+            <ul className="text-sm text-blue-600 dark:text-blue-400 mt-2 list-disc list-inside space-y-1">
+              <li>Un cliente llama al call center reportando un problema</li>
+              <li>Se recibe un correo con una queja o solicitud de soporte</li>
+              <li>Un técnico de campo detecta un problema durante una visita</li>
+              <li>Se necesita escalar una incidencia de otro sistema</li>
+            </ul>
+          </div>
+        </div>
+      </Card>
+
       {/* Ticket Number Card */}
       <Card className="p-4 mb-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/20 dark:to-indigo-900/20 border-blue-200">
         <div className="flex items-center justify-between">

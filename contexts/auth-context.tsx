@@ -1,6 +1,6 @@
 "use client"
 
-import { createContext, useContext, useEffect, useState, useRef } from "react"
+import { createContext, useContext, useEffect, useState, useCallback } from "react"
 import { authService, type UserProfile } from "@/lib/supabase/auth.service"
 import { User } from "@supabase/supabase-js"
 
@@ -10,6 +10,7 @@ interface AuthContextType {
   loading: boolean
   signOut: () => Promise<void>
   isAdmin: boolean
+  refreshProfile: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -18,6 +19,7 @@ const AuthContext = createContext<AuthContextType>({
   loading: true,
   signOut: async () => {},
   isAdmin: false,
+  refreshProfile: async () => {},
 })
 
 export const useAuth = () => useContext(AuthContext)
@@ -26,94 +28,141 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [profile, setProfile] = useState<UserProfile | null>(null)
   const [loading, setLoading] = useState(true)
-  const profileLoadedRef = useRef<string | null>(null) // Track if profile already loaded for user
-  const isLoadingProfile = useRef(false) // Prevent concurrent loads
+  const [initialized, setInitialized] = useState(false)
 
+  // Función para cargar el perfil con reintentos
+  const loadProfile = useCallback(async (userId: string, retries = 3): Promise<UserProfile | null> => {
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      try {
+        console.log(`[Auth] Loading profile attempt ${attempt}/${retries} for user:`, userId)
+        
+        const userProfile = await authService.getUserProfile(userId)
+        
+        if (userProfile) {
+          console.log('[Auth] Profile loaded successfully:', userProfile.role)
+          return userProfile
+        }
+        
+        // Si no hay perfil, esperar un poco antes de reintentar (puede que aún se esté creando)
+        if (attempt < retries) {
+          console.log('[Auth] Profile not found, retrying in 1 second...')
+          await new Promise(resolve => setTimeout(resolve, 1000))
+        }
+      } catch (error) {
+        console.error(`[Auth] Error loading profile (attempt ${attempt}):`, error)
+        if (attempt < retries) {
+          await new Promise(resolve => setTimeout(resolve, 1000))
+        }
+      }
+    }
+    
+    console.log('[Auth] Failed to load profile after all retries')
+    return null
+  }, [])
+
+  // Función para refrescar el perfil manualmente
+  const refreshProfile = useCallback(async () => {
+    if (user) {
+      const newProfile = await loadProfile(user.id)
+      setProfile(newProfile)
+    }
+  }, [user, loadProfile])
+
+  // Inicialización
   useEffect(() => {
     let mounted = true
 
-    // Obtener sesión inicial
-    authService.getSession().then((session) => {
-      if (!mounted) return
-      const currentUser = session?.user ?? null
-      setUser(currentUser)
-      
-      if (currentUser && profileLoadedRef.current !== currentUser.id) {
-        loadProfile(currentUser.id)
-      } else {
-        setLoading(false)
-      }
-    }).catch(() => {
-      if (mounted) setLoading(false)
-    })
-
-    // Escuchar cambios en auth
-    const { data: { subscription } } = authService.onAuthStateChange(
-      async (event, session) => {
+    const initialize = async () => {
+      try {
+        console.log('[Auth] Initializing...')
+        
+        // Obtener sesión actual
+        const session = await authService.getSession()
+        
         if (!mounted) return
         
-        const newUser = session?.user ?? null
-        setUser(newUser)
+        if (session?.user) {
+          console.log('[Auth] Found existing session for:', session.user.email)
+          setUser(session.user)
+          
+          // Cargar perfil
+          const userProfile = await loadProfile(session.user.id)
+          if (mounted) {
+            setProfile(userProfile)
+          }
+        } else {
+          console.log('[Auth] No existing session found')
+        }
+      } catch (error) {
+        console.error('[Auth] Initialization error:', error)
+      } finally {
+        if (mounted) {
+          setLoading(false)
+          setInitialized(true)
+        }
+      }
+    }
+
+    initialize()
+
+    return () => {
+      mounted = false
+    }
+  }, [loadProfile])
+
+  // Escuchar cambios de autenticación
+  useEffect(() => {
+    if (!initialized) return
+
+    console.log('[Auth] Setting up auth state listener')
+    
+    const { data: { subscription } } = authService.onAuthStateChange(
+      async (event, session) => {
+        console.log('[Auth] Auth state changed:', event)
         
         if (event === 'SIGNED_OUT') {
+          setUser(null)
           setProfile(null)
-          profileLoadedRef.current = null
-          setLoading(false)
           return
         }
         
-        // Solo cargar perfil si es un usuario diferente o nuevo login
-        if (newUser && (event === 'SIGNED_IN' || profileLoadedRef.current !== newUser.id)) {
-          await loadProfile(newUser.id)
-        } else if (!newUser) {
-          setProfile(null)
-          profileLoadedRef.current = null
-          setLoading(false)
+        if (event === 'SIGNED_IN' && session?.user) {
+          console.log('[Auth] User signed in:', session.user.email)
+          setUser(session.user)
+          
+          // Cargar perfil después del login
+          const userProfile = await loadProfile(session.user.id)
+          setProfile(userProfile)
+          return
+        }
+
+        if (event === 'TOKEN_REFRESHED' && session?.user) {
+          console.log('[Auth] Token refreshed for:', session.user.email)
+          setUser(session.user)
+          // No recargar perfil en refresh de token, ya lo tenemos
+          return
+        }
+
+        // Para otros eventos, actualizar usuario si hay sesión
+        if (session?.user) {
+          setUser(session.user)
         }
       }
     )
 
     return () => {
-      mounted = false
       subscription.unsubscribe()
     }
-  }, [])
-
-  const loadProfile = async (userId: string) => {
-    // Evitar cargas concurrentes
-    if (isLoadingProfile.current) return
-    isLoadingProfile.current = true
-    
-    try {
-      // Timeout de 5 segundos
-      const timeoutPromise = new Promise<null>((resolve) =>
-        setTimeout(() => resolve(null), 5000)
-      )
-
-      const userProfile = await Promise.race([
-        authService.getUserProfile(userId),
-        timeoutPromise,
-      ])
-
-      if (userProfile) {
-        setProfile(userProfile)
-        profileLoadedRef.current = userId
-      } else {
-        setProfile(null)
-      }
-    } catch (error: any) {
-      setProfile(null)
-    } finally {
-      isLoadingProfile.current = false
-      setLoading(false)
-    }
-  }
+  }, [initialized, loadProfile])
 
   const signOut = async () => {
-    await authService.signOut()
-    setUser(null)
-    setProfile(null)
-    profileLoadedRef.current = null
+    try {
+      await authService.signOut()
+      setUser(null)
+      setProfile(null)
+    } catch (error) {
+      console.error('[Auth] Sign out error:', error)
+    }
   }
 
   const value = {
@@ -122,6 +171,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     loading,
     signOut,
     isAdmin: profile?.role === 'admin',
+    refreshProfile,
   }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

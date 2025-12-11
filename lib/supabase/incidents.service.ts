@@ -16,6 +16,41 @@ const CATEGORY_CODES: Record<string, string> = {
   'Otro': 'GEN'
 }
 
+// Categorías que generan impacto/urgencia ALTO (servicio caído)
+const CRITICAL_CATEGORIES = [
+  'Internet - Sin Conexión',
+  'TV - Sin Señal',
+  'Telefonía - Sin Tono',
+  'Empresarial - Caída Enlace Dedicado',
+]
+
+const HIGH_CATEGORIES = [
+  'Internet - Intermitente',
+  'Internet - Problemas con ONT/Router',
+  'Telefonía - Llamadas Cortadas',
+  'Empresarial - VPN Corporativa',
+  'Empresarial - Enlace Punto a Punto',
+]
+
+const LOW_CATEGORIES = [
+  'Facturación',
+  'Consulta Técnica',
+]
+
+// Calcular impacto y urgencia basado en la categoría
+const calculateImpactAndUrgency = (category: string): { impact: IncidentImpact; urgency: IncidentUrgency } => {
+  if (CRITICAL_CATEGORIES.some(c => category.includes(c) || c.includes(category.split(' - ').pop() || ''))) {
+    return { impact: 'high', urgency: 'high' }
+  }
+  if (HIGH_CATEGORIES.some(c => category.includes(c) || c.includes(category.split(' - ').pop() || ''))) {
+    return { impact: 'high', urgency: 'medium' }
+  }
+  if (LOW_CATEGORIES.some(c => category.includes(c))) {
+    return { impact: 'low', urgency: 'low' }
+  }
+  return { impact: 'medium', urgency: 'medium' }
+}
+
 // Matriz de Prioridad ITIL (Impacto + Urgencia)
 const calculatePriority = (impact: IncidentImpact, urgency: IncidentUrgency): IncidentPriority => {
   // Matriz de prioridad según ITIL v4
@@ -129,18 +164,24 @@ export const incidentService = {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) throw new Error("Usuario no autenticado")
 
-    // 2. Calcular lógica de negocio ITIL
-    const calculatedPriority = calculatePriority(
-      incident.impact || 'medium', 
-      incident.urgency || 'medium'
-    )
-    const ticketNumber = generateTicketNumber(incident.category)
+    // 2. Calcular impacto y urgencia basado en la categoría
+    const { impact: calculatedImpact, urgency: calculatedUrgency } = calculateImpactAndUrgency(incident.category)
+    const finalImpact = incident.impact || calculatedImpact
+    const finalUrgency = incident.urgency || calculatedUrgency
 
-    // 3. Preparar objeto para DB
+    // 3. Calcular prioridad ITIL
+    const calculatedPriority = calculatePriority(finalImpact, finalUrgency)
+    const ticketNumber = generateTicketNumber(incident.category)
+    
+    console.log(`[Incident] Category: ${incident.category}, Impact: ${finalImpact}, Urgency: ${finalUrgency}, Priority: ${calculatedPriority}`)
+
+    // 4. Preparar objeto para DB
     const dbIncident = mapIncidentToDb({
       ...incident,
       ticket_number: ticketNumber,          // Generado automáticamente
-      priority: incident.priority || calculatedPriority, // Usar la calculada si no viene
+      impact: finalImpact,                  // Calculado por categoría
+      urgency: finalUrgency,                // Calculado por categoría  
+      priority: calculatedPriority,         // Calculado por matriz ITIL
       reportedBy: user.id,
       status: 'open'                         // Estado inicial siempre "open"
     })

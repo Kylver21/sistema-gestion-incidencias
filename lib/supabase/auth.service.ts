@@ -10,6 +10,9 @@ export interface UserProfile {
   phone?: string
   role: UserRole
   department?: string
+  // Campo para identificar técnicos (pueden ser usuarios normales)
+  is_technician?: boolean
+  specialty?: string
   // Campos de cliente (para auto-rellenar en formularios)
   service_address?: string
   client_code?: string

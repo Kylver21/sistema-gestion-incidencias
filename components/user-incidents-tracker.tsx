@@ -21,6 +21,7 @@ export function UserIncidentsTracker({ onBack, onNewIncident }: UserIncidentsTra
   const { user, profile } = useAuth()
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [loading, setLoading] = useState(true)
+  const [incidentsLoaded, setIncidentsLoaded] = useState(false)
   const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null)
   const [showRatingModal, setShowRatingModal] = useState(false)
   const [rating, setRating] = useState(0)
@@ -28,8 +29,28 @@ export function UserIncidentsTracker({ onBack, onNewIncident }: UserIncidentsTra
   const [submittingRating, setSubmittingRating] = useState(false)
 
   useEffect(() => {
+    if (!user?.email || incidentsLoaded) return
+    
     loadMyIncidents()
-  }, [user])
+    
+    // Suscribirse a cambios en tiempo real
+    const subscription = incidentService.subscribeToChanges((updatedIncident) => {
+      // Solo actualizar si es una incidencia del usuario actual
+      if (updatedIncident.reportedByEmail === user.email) {
+        setIncidents(prev => {
+          const exists = prev.find(i => i.id === updatedIncident.id)
+          if (exists) {
+            return prev.map(i => i.id === updatedIncident.id ? updatedIncident : i)
+          }
+          return [updatedIncident, ...prev]
+        })
+      }
+    })
+
+    return () => {
+      subscription.unsubscribe()
+    }
+  }, [user, incidentsLoaded])
 
   const loadMyIncidents = async () => {
     if (!user?.email) return
@@ -41,8 +62,10 @@ export function UserIncidentsTracker({ onBack, onNewIncident }: UserIncidentsTra
         inc => inc.reportedByEmail === user.email
       )
       setIncidents(myIncidents)
+      setIncidentsLoaded(true)
     } catch (error) {
       console.error("Error loading incidents:", error)
+      setIncidentsLoaded(true) // Marcar como cargado para no reintentar
     } finally {
       setLoading(false)
     }
@@ -120,6 +143,23 @@ export function UserIncidentsTracker({ onBack, onNewIncident }: UserIncidentsTra
     })
   }
 
+  // Refrescar manualmente (botón)
+  const handleManualRefresh = async () => {
+    if (!user?.email) return
+    try {
+      setLoading(true)
+      const allIncidents = await incidentService.getAll()
+      const myIncidents = allIncidents.filter(
+        inc => inc.reportedByEmail === user.email
+      )
+      setIncidents(myIncidents)
+    } catch (error) {
+      console.error("Error refreshing incidents:", error)
+    } finally {
+      setLoading(false)
+    }
+  }
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900">
       {/* Header */}
@@ -134,12 +174,13 @@ export function UserIncidentsTracker({ onBack, onNewIncident }: UserIncidentsTra
             <span className="text-2xl font-bold text-orange-500">Nova</span>
           </div>
           <Button 
-            onClick={loadMyIncidents}
+            onClick={handleManualRefresh}
             variant="ghost" 
             size="icon"
             className="text-white hover:bg-white/10"
+            disabled={loading}
           >
-            <RefreshCw className="w-5 h-5" />
+            <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
           </Button>
         </div>
       </header>

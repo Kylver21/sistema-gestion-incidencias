@@ -12,25 +12,36 @@ import { useRouter } from "next/navigation"
 type UserPortalView = "selector" | "form" | "success" | "tracker"
 
 export default function UserPortalPage() {
-  const { user, profile, loading } = useAuth()
+  const { user, profile, loading, refreshProfile } = useAuth()
   const router = useRouter()
   const [currentView, setCurrentView] = useState<UserPortalView>("selector")
   const [selectedType, setSelectedType] = useState<IncidentCategory | null>(null)
+  const [profileRetryCount, setProfileRetryCount] = useState(0)
 
   // Verificar autenticación
   useEffect(() => {
     if (loading) return
     
-    if (!user || !profile) {
+    if (!user) {
       router.push('/login')
       return
     }
     
-    if (profile.role === 'admin') {
+    // Si hay usuario pero no hay perfil, intentar recargar
+    if (user && !profile && profileRetryCount < 3) {
+      const timer = setTimeout(() => {
+        console.log('[User Page] Retrying profile load...')
+        refreshProfile()
+        setProfileRetryCount(prev => prev + 1)
+      }, 2000)
+      return () => clearTimeout(timer)
+    }
+    
+    if (profile?.role === 'admin') {
       router.push('/ti')
       return
     }
-  }, [user, profile, loading, router])
+  }, [user, profile, loading, router, profileRetryCount, refreshProfile])
 
   const handleSelectType = (type: IncidentCategory) => {
     setSelectedType(type)
@@ -101,7 +112,27 @@ export default function UserPortalPage() {
     )
   }
 
-  if (!user || !profile) {
+  if (!user) {
+    return null
+  }
+
+  // Mientras carga el perfil
+  if (!profile && profileRetryCount < 3) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900">
+        <div className="text-center">
+          <div className="inline-block mb-4">
+            <span className="text-4xl font-bold text-white">Red</span>
+            <span className="text-4xl font-bold text-orange-500">Nova</span>
+          </div>
+          <div className="text-white text-xl mb-2">Cargando perfil...</div>
+          <div className="text-white/60 text-sm">Intento {profileRetryCount + 1} de 3</div>
+        </div>
+      </div>
+    )
+  }
+
+  if (!profile) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900">
         <div className="text-center">
